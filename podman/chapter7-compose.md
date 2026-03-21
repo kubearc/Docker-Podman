@@ -16,9 +16,10 @@ podman-compose version
 
 ---
 
-## 2. Create a `podman-compose.yml` file with two services
-Create `podman-compose.yml`:
-
+## 2. Create a `podman-compose.yml` and `haproxy.cfg` file
+```bash
+vim podman-compose.yaml
+```
 ```yaml
 version: "3.9"
 
@@ -30,63 +31,94 @@ services:
       POSTGRES_USER: user
       POSTGRES_PASSWORD: pass
       POSTGRES_DB: mydb
+    restart: always
     volumes:
       - db_data:/var/lib/postgresql/data
+    networks:
+      - mynet
 
   web:
     image: nginx:latest
     container_name: myweb
-    ports:
-      - "8080:80"
     depends_on:
       - db
+    networks:
+      - mynet
+
+  client:
+    image: postgres:14
+    container_name: myclient
+    command: sleep infinity
+    networks:
+      - mynet
+  lb:
+    image: haproxy:latest
+    container_name: mylb
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:Z
+    depends_on:
+      - web
+    networks:
+      - mynet
 
 volumes:
   db_data:
-```
 
+networks:
+  mynet:
+    driver: bridge
+```
+```bash
+vim haproxy.cfg
+```
+```
+global
+    daemon
+
+defaults
+    mode http
+    timeout connect 5s
+    timeout client 50s
+    timeout server 50s
+
+frontend http_front
+    bind *:8080
+    default_backend http_back
+
+backend http_back
+    balance roundrobin
+    server web1 web:80 check
+```
 ---
 
 ## 3. Start the application
 ```bash
 podman-compose up -d
 ```
-
-**Sample Output (RHEL):**
-```
-['podman', 'run', '--name=compose_mydb_1', ...]
-['podman', 'run', '--name=compose_myweb_1', ...]
-```
-
 ---
 
 ## 4. Verify communication between services (web → db)
 Install PostgreSQL client inside web container:
 ```bash
-podman exec -it myweb bash
-dnf install -y postgresql
+podman exec -it myclient bash
+```
+```
 psql -h db -U user -d mydb -c "\dt"
 ```
 
-**Sample Output:**
-```
-No relations found.
-```
-✅ This confirms `web` can connect to `db`.
+✅ This confirms `myclient` can connect to `db`.
 
 ---
 
 ## 5. Scale the web service to 3 replicas
 ```bash
+podman-compose down --remove-orphans
+```
+```bash
 podman-compose up -d --scale web=3
 ```
-
-**Sample Output:**
-```
-['podman', 'run', '--name=compose_myweb_2', ...]
-['podman', 'run', '--name=compose_myweb_3', ...]
-```
-
 ---
 
 ## 6. Stop the application
@@ -128,7 +160,7 @@ APP_DEBUG=true
 ---
 
 ## 8. Map ports and test with curl/browser
-Port mapping is already in YAML (`8080:80`).
+Port mapping is already in YAML (`8080:8080`).
 
 **Test in RHEL:**
 ```bash
